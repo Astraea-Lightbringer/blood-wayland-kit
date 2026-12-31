@@ -1,0 +1,15 @@
+Package {
+    name: "blood_wayland_kit"
+    version: "0.1.0"
+    entry: "blood_wayland_kit.main"
+    deps: []
+    ffi: .Some { value: Ffi {
+        symbols: ["bs_hypr_*", "bs_sys_*", "bs_notif_*"]
+        linux: Link {
+            c_sources: ["native/hypr_ipc.c", "native/sys_local.c", "native/notif_dbus.c"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            libs: ["dbus-1"]
+        }
+    } }
+}

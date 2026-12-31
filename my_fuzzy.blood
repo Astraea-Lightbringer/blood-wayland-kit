@@ -1,0 +1,168 @@
+namespace blood_wayland_kit
+
+// Zero-dependency fuzzy matcher written directly in Blood.
+
+@derive(Copy, Eq)
+pub struct FuzzyHit {
+    pub index: u64,
+    pub score: i64,
+}
+
+fn is_ascii_upper(b: u8) -> bool {
+    b >= 65u8 && b <= 90u8
+}
+
+fn fold_ascii_lower(b: u8) -> u8 {
+    if is_ascii_upper(b) { b + 32u8 } else { b }
+}
+
+fn is_boundary_byte(b: u8) -> bool {
+    b == 32u8 || b == 45u8 || b == 95u8 || b == 47u8 || b == 46u8 || b == 58u8 || b == 40u8
+}
+
+fn has_ascii_upper(s: str) -> bool {
+    let i: u64 = 0u64
+    let n = s.len()
+    while i < n {
+        if is_ascii_upper(s.byte(i)) {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+// Smart-case subsequence scorer:
+// - If `query` contains any ASCII uppercase letter, matching is case-sensitive.
+// - Otherwise ASCII letters match case-insensitively, and UTF-8 bytes (e.g. Thai)
+//   match exactly.
+// - Returns .None if not all query bytes appear in order inside `text`.
+pub fn fuzzy_score(query: str, text: str) -> Option<i64> {
+    let q = query.trim()
+    let qlen = q.len()
+    if qlen == 0u64 {
+        return .Some(0i64)
+    }
+    let tlen = text.len()
+    if tlen < qlen {
+        return .None
+    }
+
+    let case_sensitive = has_ascii_upper(q)
+    let score: i64 = 0i64
+    let qi: u64 = 0u64
+    let ti: u64 = 0u64
+    let consecutive: i64 = 0i64
+    let prev_match: u64 = 0u64
+    let matched_any = false
+
+    while qi < qlen && ti < tlen {
+        let qb_raw = q.byte(qi)
+        let tb_raw = text.byte(ti)
+        let matched = if case_sensitive {
+            qb_raw == tb_raw
+        } else {
+            fold_ascii_lower(qb_raw) == fold_ascii_lower(tb_raw)
+        }
+        if matched {
+            score += 10i64
+            if qb_raw == tb_raw {
+                score += 2i64
+            }
+            if ti == 0u64 {
+                score += 20i64
+            } else if is_boundary_byte(text.byte(ti - 1u64)) {
+                score += 14i64
+            }
+            if matched_any && ti == prev_match + 1u64 {
+                consecutive += 1i64
+                score += 12i64 + consecutive * 4i64
+            } else {
+                consecutive = 0i64
+                if matched_any {
+                    let gap = (ti - prev_match - 1u64).to_i64()
+                    let pen = if gap > 16i64 { 16i64 } else { gap }
+                    score -= pen
+                }
+            }
+            matched_any = true
+            prev_match = ti
+            qi += 1u64
+        }
+        ti += 1u64
+    }
+
+    if qi < qlen {
+        return .None
+    }
+
+    // Mild preference for shorter titles/descriptions on equal fuzzy structure.
+    let len_pen = (tlen / 8u64).to_i64()
+    let capped_pen = if len_pen > 20i64 { 20i64 } else { len_pen }
+    .Some(score - capped_pen)
+}
+
+fn hit_better(a: FuzzyHit, b: FuzzyHit) -> bool {
+    if a.score != b.score {
+        a.score > b.score
+    } else {
+        a.index < b.index
+    }
+}
+
+fn bubble_up(mut out: Vec<FuzzyHit>, start: u64) {
+    let j = start
+    while j > 0u64 {
+        let prev = out.get(j - 1u64) catch { _ => break }
+        let cur = out.get(j) catch { _ => break }
+        if hit_better(cur, prev) {
+            out.set(j - 1u64, cur) catch { _ => break }
+            out.set(j, prev) catch { _ => break }
+            j -= 1u64
+        } else {
+            break
+        }
+    }
+}
+
+// Ranks `lines` against `query` and returns up to `limit` best hits sorted by
+// descending score (ties broken by original index).
+pub fn fuzzy_rank_lines(query: str, lines: [str], limit: u64) -> Vec<FuzzyHit> {
+    let out: Vec<FuzzyHit> = Vec.with_capacity(limit)
+    if limit == 0u64 {
+        return move out
+    }
+    let q = query.trim()
+    let empty_q = q.len() == 0u64
+
+    let i: u64 = 0u64
+    let n = lines.len()
+    while i < n {
+        if empty_q {
+            out.push(FuzzyHit { index: i, score: 0i64 })
+            if out.len() >= limit {
+                break
+            }
+            i += 1u64
+            continue
+        }
+
+        let line = lines[i]
+        if fuzzy_score(q, line) is .Some(sc) {
+            let cand = FuzzyHit { index: i, score: sc }
+            let cur_len = out.len()
+            if cur_len < limit {
+                out.push(cand)
+                bubble_up(mut out, cur_len)
+            } else {
+                let tail = out.get(limit - 1u64) catch { _ => cand }
+                if hit_better(cand, tail) {
+                    out.set(limit - 1u64, cand) catch { _ => () }
+                    bubble_up(mut out, limit - 1u64)
+                }
+            }
+        }
+        i += 1u64
+    }
+    move out
+}

@@ -1,0 +1,117 @@
+namespace blood_wayland_kit
+
+// Self-owned damped harmonic spring solver written directly in Blood.
+
+const TAU: f32 = 6.2831853
+
+@derive(Copy)
+pub struct SpringCfg {
+    pub duration: f32,
+    pub bounce: f32,
+}
+
+@derive(Copy)
+pub struct SpringState {
+    pub pos: f32,
+    pub vel: f32,
+    pub target: f32,
+    pub moving: bool,
+}
+
+// Motion presets (duration in seconds; bounce 0 = critically damped).
+pub const SPRING_INSTANT: SpringCfg = SpringCfg { duration: 0.10, bounce: 0.0 }
+pub const SPRING_SNAP: SpringCfg    = SpringCfg { duration: 0.22, bounce: 0.0 }
+pub const SPRING_SETTLE: SpringCfg  = SpringCfg { duration: 0.30, bounce: 0.0 }
+pub const SPRING_OSD_POP: SpringCfg = SpringCfg { duration: 0.25, bounce: 0.15 }
+
+fn is_finite_f32(x: f32) -> bool {
+    x == x && x > -1.0e30 && x < 1.0e30
+}
+
+fn clamp_f32(x: f32, lo: f32, hi: f32) -> f32 {
+    if !is_finite_f32(x) {
+        lo
+    } else if x < lo {
+        lo
+    } else if x > hi {
+        hi
+    } else {
+        x
+    }
+}
+
+pub fn spring_at(value: f32) -> SpringState {
+    let v = if is_finite_f32(value) { value } else { 0.0 }
+    SpringState {
+        pos: v
+        vel: 0.0
+        target: v
+        moving: false
+    }
+}
+
+pub fn spring_retarget(mut s: SpringState, target: f32) {
+    let t = if is_finite_f32(target) { target } else { s.pos }
+    s.target = t
+    if std.f32.abs(s.target - s.pos) > 0.25 || std.f32.abs(s.vel) > 0.5 {
+        s.moving = true
+    } else {
+        s.pos = t
+        s.vel = 0.0
+        s.moving = false
+    }
+}
+
+// Advances the spring using sub-stepped semi-implicit Euler integration so it
+// remains stable even on large frame deltas. Returns `true` while moving.
+pub fn spring_step(mut s: SpringState, cfg: SpringCfg, raw_dt_s: f32, eps: f32) -> bool {
+    if !s.moving {
+        return false
+    }
+    let dt_total = clamp_f32(raw_dt_s, 0.0, 0.05)
+    if dt_total <= 0.0 {
+        return s.moving
+    }
+
+    let dur = clamp_f32(cfg.duration, 0.02, 10.0)
+    let bounce = clamp_f32(cfg.bounce, -0.9, 0.9)
+    let omega = TAU / dur
+    let zeta = if bounce >= 0.0 {
+        1.0 - bounce
+    } else {
+        1.0 / (1.0 + bounce)
+    }
+    let k = omega * omega
+    let c = 2.0 * zeta * omega
+
+    // Sub-step at <= 4 ms for numerical stability.
+    let steps_f = (dt_total / 0.004) + 1.0
+    let steps: u64 = steps_f.to_u64()
+    let sub_steps: u64 = if steps < 1u64 { 1u64 } else if steps > 16u64 { 16u64 } else { steps }
+    let h = dt_total / sub_steps.to_f32()
+
+    let i: u64 = 0u64
+    while i < sub_steps {
+        let disp = s.pos - s.target
+        let accel = -k * disp - c * s.vel
+        s.vel = s.vel + accel * h
+        s.pos = s.pos + s.vel * h
+        i += 1u64
+    }
+
+    if !is_finite_f32(s.pos) || !is_finite_f32(s.vel) {
+        s.pos = s.target
+        s.vel = 0.0
+        s.moving = false
+        return false
+    }
+
+    let safe_eps = if eps > 0.0 { eps } else { 0.25 }
+    if std.f32.abs(s.target - s.pos) <= safe_eps && std.f32.abs(s.vel) <= safe_eps * 2.0 {
+        s.pos = s.target
+        s.vel = 0.0
+        s.moving = false
+        return false
+    }
+    true
+}

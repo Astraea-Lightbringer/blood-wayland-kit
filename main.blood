@@ -1,0 +1,32 @@
+namespace blood_wayland_kit
+
+// Minimal non-invasive smoke test for the standalone modules.
+// Exercises fuzzy matching, spring stepping, and local clock/pid helpers
+// without opening windows or claiming org.freedesktop.Notifications.
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, HyprIpcHost, LocalSysHost, NotifDbusHost } {
+        let items = ["Firefox", "Blender", "File Manager", "Terminal", "สวัสดี"]
+        let hits = fuzzy_rank_lines("fm", items, 3u64)
+        let top_idx: u64 = if hits.len() > 0u64 {
+            (hits.get(0u64) catch { _ => FuzzyHit { index: 0u64, score: 0i64 } }).index
+        } else {
+            0u64
+        }
+
+        let sp = spring_at(0.0)
+        spring_retarget(mut sp, 100.0)
+        let moving = spring_step(mut sp, SPRING_OSD_POP, 0.016, 0.25)
+
+        let clock = local_clock_text()
+        let pid = local_self_pid_str()
+        let pos = sp.pos
+
+        // Exercise non-invasive no-op paths on IPC/notification wrappers.
+        let ipc_state = hypr_events_check(-1i64)
+        let notif_none = notif_daemon_poll(0i64) is .None
+
+        std.sys.Stdio.write_out("clock=$clock pid=$pid fuzzy_top=$top_idx spring_pos=$pos moving=$moving ipc_closed=$ipc_state notif_none=$notif_none\n") catch { _ => () }
+        0u8
+    }
+}

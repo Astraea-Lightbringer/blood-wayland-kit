@@ -1,0 +1,63 @@
+namespace blood_wayland_kit
+
+// Minimal native `org.freedesktop.Notifications` D-Bus daemon wrapper.
+// Backed by `native/notif_dbus.c` (strictly non-blocking, DO_NOT_QUEUE).
+
+pub extern service NotifDbusHost {
+    fn open() -> i64 = "bs_notif_open"
+    fn poll(handle: i64, mut out: [u8]) -> u64 = "bs_notif_poll"
+    fn close(handle: i64) = "bs_notif_close"
+}
+
+pub struct NotifEvent {
+    pub app: str,
+    pub summary: str,
+    pub body: str,
+    pub timeout_ms: u64,
+}
+
+const NOTIF_BUF_CAP: u64 = 1024u64
+
+fn truncate_utf8(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes {
+        return s.clone()
+    }
+    let cut = s.floor_char_boundary(max_bytes)
+    let head = s[0..cut]
+    "$head…"
+}
+
+pub fn notif_daemon_open() -> i64 needs { NotifDbusHost } {
+    NotifDbusHost.open()
+}
+
+pub fn notif_daemon_close(handle: i64) needs { NotifDbusHost } {
+    if handle != 0i64 {
+        NotifDbusHost.close(handle)
+    }
+}
+
+pub fn notif_daemon_poll(handle: i64) -> Option<NotifEvent> needs { NotifDbusHost } {
+    if handle == 0i64 { return .None }
+    let buf = std.buf.filled<u8>(NOTIF_BUF_CAP, 0u8)
+    let got: u64 = {
+        let slice: [u8] = std.buf.slice_mut<u8>(mut buf, 0u64, NOTIF_BUF_CAP)
+        NotifDbusHost.poll(handle, mut slice)
+    }
+    if got == 0u64 || got > NOTIF_BUF_CAP { return .None }
+    let raw = std.text.from_utf8_lossy(std.buf.slice<u8>(buf, 0u64, got))
+    let sep = std.text.from_scalar(31u32)
+    let parts = raw.split(sep)
+    let app = parts.get(0u64) catch { _ => "Notification" }
+    let summary = parts.get(1u64) catch { _ => "" }
+    let body = parts.get(2u64) catch { _ => "" }
+    let t_str = parts.get(3u64) catch { _ => "4500" }
+    let timeout_ms = std.num.parse_u64(t_str.trim()) catch { _ => 4500u64 }
+    let safe_t = if timeout_ms < 1500u64 { 1500u64 } else if timeout_ms > 15000u64 { 15000u64 } else { timeout_ms }
+    .Some(NotifEvent {
+        app: truncate_utf8(app, 36u64)
+        summary: truncate_utf8(summary, 64u64)
+        body: truncate_utf8(body, 140u64)
+        timeout_ms: safe_t
+    })
+}
